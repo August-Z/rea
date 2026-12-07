@@ -48,6 +48,7 @@ it("retains exact opening-tag coordinates rather than the script body", () => {
           start: { line: 3, column: 0 },
           end: { line: 4, column: ' title=">" src=actual.js>'.length },
         },
+        baseHref: null,
       },
     ],
   });
@@ -186,3 +187,25 @@ it.each([
     ).toMatchObject([{ scriptPath: "source.js", scriptType }]);
   },
 );
+
+it("gives each script the base href in effect where the parser reached it", () => {
+  const text = [
+    '<script src="before.js"></script>',
+    "<base>",
+    '<script src="between.js"></script>',
+    '<base href="first/">',
+    '<script src="after.js"></script>',
+    '<base href="later/">',
+    '<svg><script href="svg.js"></script></svg>',
+  ].join("");
+  const { baseHref, scripts } = htmlArtifactReferences(text);
+  expect(baseHref).toBe("first/");
+  expect(
+    scripts.map(({ scriptPath, baseHref }) => [scriptPath, baseHref]),
+  ).toEqual([
+    ["before.js", null],
+    ["between.js", null],
+    ["after.js", "first/"],
+    ["svg.js", "first/"],
+  ]);
+});

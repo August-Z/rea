@@ -97,3 +97,38 @@ it("resolves empty-path HTML script URLs against their canonical base path", asy
     ],
   });
 });
+
+it("resolves a script before the base element against the HTML file", async () => {
+  const root = await createTestTempDirectory("rea-html-base-order-");
+  await mkdir(join(root, "assets"), { recursive: true });
+  await Promise.all([
+    writeFile(
+      join(root, "index.html"),
+      '<script src="before.js"></script><base href="assets/"><script src="after.js"></script>',
+    ),
+    writeFile(join(root, "before.js"), "export const before = 1;"),
+    writeFile(join(root, "assets", "before.js"), "export const decoy = 1;"),
+    writeFile(join(root, "assets", "after.js"), "export const after = 1;"),
+  ]);
+
+  const { graph } = await reconstructJavaScriptArtifact({
+    input_path: root,
+    format: "directory",
+  });
+  const load = (scriptPath: string) =>
+    graph.edges.find(
+      (edge) =>
+        edge.relation === "loads" && edge.properties.script_path === scriptPath,
+    )?.properties;
+
+  expect(load("before.js")).toMatchObject({
+    base_href: null,
+    resolved_path: "before.js",
+    resolution_status: "resolved",
+  });
+  expect(load("after.js")).toMatchObject({
+    base_href: "assets/",
+    resolved_path: "assets/after.js",
+    resolution_status: "resolved",
+  });
+});

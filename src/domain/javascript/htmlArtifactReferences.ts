@@ -15,6 +15,11 @@ interface HtmlScriptReference {
   readonly scriptType: HtmlInlineScript["scriptType"] | null;
   /** The opening tag's range in parse5 coordinates. */
   readonly location: JavaScriptSourceRange;
+  /**
+   * The document base href in effect when the parser reached this element.
+   * A browser resolves the URL then, so a later base element does not apply.
+   */
+  readonly baseHref: string | null;
 }
 
 /** JavaScript written directly in a script element instead of loaded by URL. */
@@ -153,6 +158,7 @@ export const htmlArtifactReferences = (
               start: sourcePoint(location.startLine, location.startCol),
               end: sourcePoint(location.endLine, location.endCol),
             },
+            baseHref,
           });
         }
         const inline = src === undefined ? inlineScriptBody(node) : undefined;

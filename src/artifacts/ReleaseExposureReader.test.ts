@@ -5306,6 +5306,23 @@ describe("ReleaseExposureReader HTML script references", () => {
     expect(sourceMapSourcesStatus(scanned)).toBe("exposed");
   });
 
+  it("resolves a script before the base element against the page", async () => {
+    const root = await directory({
+      "index.html": '<script src="main"></script><base href="static/">',
+    });
+    await mkdir(join(root, "static"));
+    await writeFile(join(root, "static", "main"), "run();\n");
+    const script = join(root, "main");
+    await writeFile(script, inlineMap);
+
+    const scanned = await inspect(root);
+    expect(scanned.source_maps).toMatchObject({
+      embedded: 1,
+      embedded_paths: [script],
+      skipped: 0,
+    });
+  });
+
   it("finds inline maps only in the standalone SVG that contains a script", async () => {
     const root = await directory({
       "icon.svg":
