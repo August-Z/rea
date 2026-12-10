@@ -1147,8 +1147,9 @@ complete observation.
   An unreadable adopted-protocol sublist leaves its class, category or
   `objc_protocol_records` entry available with partial decode status and
   `protocol_list_unreadable`. Independently decoded metadata and any readable
-  protocol-name prefix remain available; an empty partial list does not
-  establish that its owner adopts no protocols. Existing list and record
+  protocol names remain available; an unreadable or bound entry is reported at
+  its slot and the entries after it are still read. An empty partial list does
+  not establish that its owner adopts no protocols. Existing list and record
   limits remain in effect. Reader v3 uses a new analysis profile; snapshots
   bound to reader v2 are incompatible and must be regenerated for this recovery.
   The byte reader holds the whole selected file in memory, so it admits files up

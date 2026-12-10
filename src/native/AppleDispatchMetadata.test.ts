@@ -2923,6 +2923,27 @@ describe("Objective-C adopted protocol-list count limit", () => {
     ]);
   });
 
+  it("reads class protocol entries after an unreadable entry", () => {
+    const bytes = rootClass(2n);
+    bytes.writeBigUInt64LE(0xffffffffffffffffn, 0x708);
+    bytes.writeBigUInt64LE(base + 0x740n, 0x710);
+    const result = decodeAppleDispatchMetadata(bytes, 100, provenance);
+    expect(result.objc_classes).toMatchObject([
+      {
+        name: "Fixture",
+        protocols: ["FixtureProtocol"],
+        decode: { status: "partial", reason: "protocol_list_unreadable" },
+      },
+      { name: "Fixture", is_meta_class: true },
+    ]);
+    expect(result.objc_protocol_records).toMatchObject([
+      { name: "FixtureProtocol", decode: { status: "decoded" } },
+    ]);
+    expect(classCoverage(result)?.reason).toContain(
+      "Protocol list of Fixture: entry 0 at 0x100000708",
+    );
+  });
+
   it("retains a category's own methods and properties after a protocol-list refusal", () => {
     const bytes = rootClass(0n, "partial-method");
     bytes.writeBigUInt64LE(base + 0x700n, 0xb98);
@@ -2984,6 +3005,113 @@ describe("Objective-C adopted protocol-list count limit", () => {
       expect(classCoverage(result)?.status).toBe("complete");
     },
   );
+});
+
+describe("Objective-C adopted protocol-list entries", () => {
+  // FixtureProtocol adopts [AdoptedQ, <entry>, AdoptedR] through a list at
+  // 0xa00; the middle slot is unreadable or bound to another image.
+  const adoptingProtocol = (middle: "unmapped" | "bound") => {
+    const bytes = withProtocolListSection(fixture());
+    const pointer = (at: number, offset: number) =>
+      bytes.writeBigUInt64LE(base + BigInt(offset), at);
+    pointer(0x750, 0xa00);
+    bytes.writeBigUInt64LE(3n, 0xa00);
+    pointer(0xa08, 0xa40);
+    bytes.writeBigUInt64LE(
+      middle === "unmapped" ? 0xffffffffffffffffn : 0n,
+      0xa10,
+    );
+    pointer(0xa18, 0xc00);
+    pointer(0xa48, 0xa90);
+    bytes.writeUInt32LE(72, 0xa80);
+    bytes.write("AdoptedQ\0", 0xa90);
+    pointer(0xc08, 0xc50);
+    bytes.writeUInt32LE(72, 0xc40);
+    bytes.write("AdoptedR\0", 0xc50);
+    if (middle === "bound") {
+      const dyldInfo = 32 + 232;
+      bytes.writeUInt32LE(0x80000022, dyldInfo); // LC_DYLD_INFO_ONLY
+      bytes.writeUInt32LE(48, dyldInfo + 4);
+      bytes.writeUInt32LE(0xf00, dyldInfo + 16);
+      const bind = Buffer.from([
+        0x11, // SET_DYLIB_ORDINAL_IMM 1
+        0x40,
+        ...Buffer.from("_OBJC_PROTOCOL_$_External\0"),
+        0x51, // SET_TYPE_IMM pointer
+        0x70,
+        0x90,
+        0x14, // SET_SEGMENT_AND_OFFSET_ULEB segment 0 + offset 0xa10
+        0x90,
+        0x00,
+      ]);
+      bytes.writeUInt32LE(bind.length, dyldInfo + 20);
+      const dylibCommand = dyldInfo + 48;
+      bytes.writeUInt32LE(0xc, dylibCommand); // LC_LOAD_DYLIB
+      bytes.writeUInt32LE(56, dylibCommand + 4);
+      bytes.writeUInt32LE(24, dylibCommand + 8);
+      bytes.write("/usr/lib/libobjc.A.dylib\0", dylibCommand + 24);
+      bytes.writeUInt32LE(3, 16);
+      bytes.writeUInt32LE(336, 20);
+      bind.copy(bytes, 0xf00);
+    }
+    return bytes;
+  };
+  const coverageReason = (
+    result: ReturnType<typeof decodeAppleDispatchMetadata>,
+  ) =>
+    result.coverage.find(
+      ({ facet }) => facet === "objc_class_method_ivar_metadata",
+    )?.reason ?? "";
+
+  it.each(["unmapped", "bound"] as const)(
+    "reads the entries after a %s entry and reports its slot",
+    (middle) => {
+      const result = decodeAppleDispatchMetadata(
+        adoptingProtocol(middle),
+        100,
+        provenance,
+      );
+      expect(
+        result.objc_protocol_records.find(
+          ({ name }) => name === "FixtureProtocol",
+        ),
+      ).toMatchObject({
+        adopted_protocols: ["AdoptedQ", "AdoptedR"],
+        decode: { status: "partial", reason: "protocol_list_unreadable" },
+      });
+      for (const adopted of ["AdoptedQ", "AdoptedR"])
+        expect(
+          result.objc_protocol_records.find(({ name }) => name === adopted),
+        ).toMatchObject({ decode: { status: "decoded" } });
+      const reason = coverageReason(result);
+      expect(reason).toContain("adopted protocol list: entry 1 at 0x100000a10");
+      if (middle === "bound") {
+        expect(reason).toContain(
+          "entry 1 at 0x100000a10 is bound to _OBJC_PROTOCOL_$_External",
+        );
+        expect(reason).not.toContain("pointer 0x8");
+      }
+    },
+  );
+
+  it("decodes every entry of a readable list", () => {
+    const bytes = adoptingProtocol("unmapped");
+    bytes.writeBigUInt64LE(2n, 0xa00);
+    bytes.writeBigUInt64LE(base + 0xc00n, 0xa10);
+    const result = decodeAppleDispatchMetadata(bytes, 100, provenance);
+    expect(
+      result.objc_protocol_records.map(({ name, decode }) => ({
+        name,
+        status: decode?.status,
+      })),
+    ).toEqual(
+      expect.arrayContaining([
+        { name: "FixtureProtocol", status: "decoded" },
+        { name: "AdoptedQ", status: "decoded" },
+        { name: "AdoptedR", status: "decoded" },
+      ]),
+    );
+  });
 });
 
 describe("Swift type record sections", () => {

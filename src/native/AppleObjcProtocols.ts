@@ -15,7 +15,7 @@ import type { SwiftNominalReaders } from "./AppleSwiftNominalTypes.js";
 import { err, ok, type Result } from "../domain/result.js";
 import { errorMessage } from "../kernel/errorMessage.js";
 
-/** A failed list still owns the names read before its unreadable suffix. */
+/** A failed list still owns every protocol name it could read. */
 export type ObjcProtocolListResult = Result<
   string[],
   {
@@ -65,32 +65,29 @@ export const createObjcProtocolReader = (input: {
   const { readers: read, result, failures } = input;
   const visited = new Set<bigint>();
   const name = (address: bigint) => read.string(read.pointer(address + 8n));
-  /** Own the list pointer field as well as the list's count and entries. */
+  /**
+   * Own the list pointer field as well as the list's count and entries.
+   * A list-level failure keeps the names read so far; each entry is its own
+   * pointer slot, so an unreadable or bound entry is reported at its slot and
+   * the entries after it are still read.
+   */
   function* protocolEntries(
     field: bigint,
     onTruncated?: () => void,
   ): Generator<bigint, ObjcProtocolListResult, void> {
     const names: string[] = [];
+    let address: bigint;
+    let count: bigint;
     try {
-      const address = read.pointer(field);
+      address = read.pointer(field);
       if (address === 0n) return ok(names);
       // `count` is plain uintptr_t data, not a pointer fixup.
-      const count = read.u64(address);
+      count = read.u64(address);
       if (count > 20000n)
         throw decodeLimit("macho", "Protocol list exceeds 20000 entries", {
           name: "objc_protocol_list_entries",
           maximum: 20_000,
         });
-      for (let index = 0n; index < count; index++) {
-        if (!read.admit()) {
-          onTruncated?.();
-          break;
-        }
-        const protocol = read.pointer(address + 8n + index * 8n);
-        names.push(name(protocol));
-        yield protocol;
-      }
-      return ok(names);
     } catch (cause: unknown) {
       if (expectedAppleMetadataReadFailure(cause) === null) throw cause;
       return err({
@@ -99,6 +96,40 @@ export const createObjcProtocolReader = (input: {
         reason: errorMessage(cause),
       });
     }
+    const entryFailures: string[] = [];
+    for (let index = 0n; index < count; index++) {
+      if (!read.admit()) {
+        onTruncated?.();
+        break;
+      }
+      const slot = address + 8n + index * 8n;
+      const entry = `entry ${index.toString()} at 0x${slot.toString(16)}`;
+      let protocol: bigint;
+      try {
+        const resolved = read.resolvePointer(slot);
+        // A bound entry names a protocol in another image, not an address.
+        if (resolved.kind === "bind") {
+          entryFailures.push(
+            `${entry} is bound to ${resolved.symbol} and is not decoded`,
+          );
+          continue;
+        }
+        protocol = read.pointer(slot);
+        names.push(name(protocol));
+      } catch (cause: unknown) {
+        if (expectedAppleMetadataReadFailure(cause) === null) throw cause;
+        entryFailures.push(`${entry}: ${errorMessage(cause)}`);
+        continue;
+      }
+      yield protocol;
+    }
+    return entryFailures.length === 0
+      ? ok(names)
+      : err({
+          _tag: "ProtocolListUnreadable",
+          names,
+          reason: entryFailures.join("; "),
+        });
   }
   const methods = (
     address: bigint,
