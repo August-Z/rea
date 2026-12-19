@@ -72,6 +72,29 @@ const missingSelectedChannelRefusal = (
   return undefined;
 };
 
+const decoderOptionRefusal = (
+  stderr: string,
+  hasDiagnostic: SigrokDiagnosticMatcher,
+  decoders: string,
+): string | undefined => {
+  for (const decoder of decoders.split(",")) {
+    for (const assignment of decoder.split(":").slice(1)) {
+      const separator = assignment.indexOf("=");
+      const key = separator < 0 ? assignment : assignment.slice(0, separator);
+      if (key === "") continue;
+      const unknown = `Unknown option or channel '${key}'`;
+      if (hasDiagnostic(unknown)) return unknown;
+      if (separator < 0) continue;
+      const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const invalidValue = new RegExp(
+        `(?:^|\\n)(Protocol decoder '[^'\\n]+' option '${escapedKey}' requires a (?:float )?number\\.)(?:\\n|$)`,
+      ).exec(stderr)?.[1];
+      if (invalidValue !== undefined) return invalidValue;
+    }
+  }
+  return undefined;
+};
+
 export const parseSigrokSelectorRejection = (
   stderr: string,
   selection: SigrokSelection,
@@ -117,6 +140,13 @@ export const parseSigrokSelectorRejection = (
     if (refusal !== undefined)
       return rejectedSelector("decoders", refusal, DECODE_RECOVERY);
   }
+  const optionRefusal = decoderOptionRefusal(
+    stderr,
+    hasDiagnostic,
+    selection.decoders,
+  );
+  if (optionRefusal !== undefined)
+    return rejectedSelector("decoders", optionRefusal, DECODE_RECOVERY);
   const missingChannel = missingSelectedChannelRefusal(
     hasDiagnostic,
     selection.decoders,
@@ -125,7 +155,18 @@ export const parseSigrokSelectorRejection = (
     return rejectedSelector("decoders", missingChannel, CHANNEL_RECOVERY);
   for (const entry of selection.annotations?.split(",") ?? []) {
     const [decoder = "", classes, ...rest] = entry.split("=");
-    if (decoder === "" || classes === undefined || rest.length > 0) continue;
+    if (decoder === "") continue;
+    for (const producerMessage of [
+      `Protocol decoder '${decoder}' not found.`,
+      `Protocol decoder '${decoder}' has no annotations.`,
+    ])
+      if (hasDiagnostic(producerMessage))
+        return rejectedSelector(
+          "annotations",
+          producerMessage,
+          DECODE_RECOVERY,
+        );
+    if (classes === undefined || rest.length > 0) continue;
     for (const annotation of classes.split(":")) {
       const producerMessage = `Annotation '${annotation}' not found for protocol decoder '${decoder}'.`;
       if (annotation !== "" && hasDiagnostic(producerMessage))
