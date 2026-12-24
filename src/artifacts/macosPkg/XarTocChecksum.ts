@@ -1,18 +1,16 @@
 import { createHash } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
 
-import { MACOS_PKG_FORMAT } from "../../domain/macosPkgFormat.js";
+import {
+  MACOS_PKG_FORMAT,
+  XAR_CHECKSUM_ALGORITHMS,
+} from "../../domain/macosPkgFormat.js";
 import { readArtifactFileBytes } from "../ArtifactFileRange.js";
 import type { XarTocChecksumLocation } from "./XarToc.js";
 
 const XAR_CHECKSUM_NONE = 0;
 
-const HEADER_DIGESTS: Readonly<Record<number, string>> = {
-  1: "sha1",
-  2: "md5",
-};
-
-const TOC_STYLE_DIGESTS: ReadonlySet<string> = new Set([
+const COMPUTABLE_DIGESTS: ReadonlySet<string> = new Set([
   "sha1",
   "md5",
   "sha224",
@@ -21,16 +19,36 @@ const TOC_STYLE_DIGESTS: ReadonlySet<string> = new Set([
   "sha512",
 ]);
 
-const tocDigestAlgorithm = (
+type TocDigest =
+  | { readonly algorithm: string }
+  | { readonly unverified: string | undefined };
+
+const tocDigest = (
   headerAlgorithmId: number,
   location: XarTocChecksumLocation | null,
-): string | undefined => {
-  const fromHeader = HEADER_DIGESTS[headerAlgorithmId];
-  if (fromHeader !== undefined) return fromHeader;
-  const style = location?.style ?? undefined;
-  return style !== undefined && TOC_STYLE_DIGESTS.has(style)
-    ? style
-    : undefined;
+  heapOffset: number,
+): TocDigest => {
+  const style = location?.style ?? null;
+  if (headerAlgorithmId === XAR_CHECKSUM_NONE)
+    return {
+      unverified:
+        location === null
+          ? undefined
+          : `XAR header names no TOC checksum algorithm, but the TOC declares a checksum at file offset ${String(heapOffset + location.offset)}, so the compressed TOC was not verified.`,
+    };
+  const fromHeader = XAR_CHECKSUM_ALGORITHMS[headerAlgorithmId];
+  if (fromHeader !== undefined) {
+    if (style !== null && style !== fromHeader)
+      return {
+        unverified: `XAR header names a ${fromHeader} TOC checksum, but the TOC checksum style is ${style}, so the compressed TOC was not verified.`,
+      };
+    return { algorithm: fromHeader };
+  }
+  if (style !== null && COMPUTABLE_DIGESTS.has(style))
+    return { algorithm: style };
+  return {
+    unverified: `XAR header names TOC checksum algorithm ${String(headerAlgorithmId)} and the TOC checksum style is ${style ?? "absent"}, which REA does not compute, so the compressed TOC was not verified.`,
+  };
 };
 
 export const xarTocChecksumLimitation = async ({
@@ -50,16 +68,16 @@ export const xarTocChecksumLimitation = async ({
   readonly location: XarTocChecksumLocation | null;
   readonly signal: AbortSignal | undefined;
 }): Promise<string | undefined> => {
-  if (headerAlgorithmId === XAR_CHECKSUM_NONE) return undefined;
-  const algorithm = tocDigestAlgorithm(headerAlgorithmId, location);
-  if (algorithm === undefined) return undefined;
+  const digest = tocDigest(headerAlgorithmId, location, heapOffset);
+  if ("unverified" in digest) return digest.unverified;
+  const { algorithm } = digest;
   if (location === null)
     return `XAR header names a ${algorithm} TOC checksum, but the TOC declares no readable checksum location, so the compressed TOC was not verified.`;
   const computed = createHash(algorithm).update(compressedToc).digest();
   const storedAt = heapOffset + location.offset;
   if (location.size !== computed.length)
     return `XAR TOC checksum at file offset ${String(storedAt)} declares ${String(location.size)} byte(s), but a ${algorithm} digest is ${String(computed.length)} bytes, so the compressed TOC was not verified.`;
-  const heapLength = Math.max(0, fileSize - heapOffset);
+  const heapLength = fileSize - heapOffset;
   if (location.offset > heapLength - location.size)
     return `XAR TOC checksum at file offset ${String(storedAt)} extends past the ${String(heapLength)}-byte heap, so the compressed TOC was not verified.`;
   const stored = await readArtifactFileBytes(

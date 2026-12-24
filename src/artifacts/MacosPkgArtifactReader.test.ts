@@ -3187,83 +3187,198 @@ it("reads package metadata recorded before stapled tickets or ticket digests wer
   }
 });
 
-it("compares the stored XAR TOC checksum with the compressed TOC", async () => {
-  const files = [{ path: "a.txt", bytes: Buffer.from("hello\n") }];
-  const intact = buildXar({ files });
-  const header = parseXarHeader(intact);
-  if (!header.ok) throw header.error;
-  const { headerSize, tocCompressedLength, heapOffset } = header.value;
-  const compressedToc = intact.subarray(
-    headerSize,
-    headerSize + tocCompressedLength,
+const NOT_VERIFIED_LIMITATION_TAIL =
+  "the names, sizes and heap ranges read from the TOC are not verified.";
+
+const buildChecksummedXar = (options: {
+  readonly algorithmId: number;
+  readonly checksum:
+    | {
+        readonly style: string | null;
+        readonly digest: string;
+        readonly size?: number;
+        readonly afterData?: boolean;
+      }
+    | undefined;
+}) => {
+  const data = Buffer.from("hello\n");
+  const size =
+    options.checksum === undefined
+      ? 0
+      : (options.checksum.size ??
+        createHash(options.checksum.digest).digest().length);
+  const afterData = options.checksum?.afterData ?? false;
+  const dataOffset = afterData ? 0 : size;
+  const checksumOffset = afterData ? data.length : 0;
+  const sha1 = createHash("sha1").update(data).digest("hex");
+  const checksumXml =
+    options.checksum === undefined
+      ? ""
+      : `<checksum${options.checksum.style === null ? "" : ` style="${options.checksum.style}"`}><offset>${String(checksumOffset)}</offset><size>${String(size)}</size></checksum>`;
+  const toc = Buffer.from(
+    `<?xml version="1.0" encoding="UTF-8"?><xar><toc>${checksumXml}<file id="1"><name>a.txt</name><type>file</type><data><offset>${String(dataOffset)}</offset><size>${String(data.length)}</size><length>${String(data.length)}</length><encoding style="application/octet-stream"/><extracted-checksum style="sha1">${sha1}</extracted-checksum><archived-checksum style="sha1">${sha1}</archived-checksum></data></file></toc></xar>`,
+    "utf8",
   );
-  const computed = createHash("sha1").update(compressedToc).digest("hex");
-  const zeroed = Buffer.from(intact);
-  zeroed.fill(0, heapOffset, heapOffset + 20);
-  const unchecked = buildXar({ files, checksumAlgorithmId: 0 });
-  const uncheckedHeader = parseXarHeader(unchecked);
-  if (!uncheckedHeader.ok) throw uncheckedHeader.error;
-  unchecked.fill(
-    0,
-    uncheckedHeader.value.heapOffset,
-    uncheckedHeader.value.heapOffset + 20,
-  );
-  const withStyle = (style: string, algorithmId: number, size: number) => {
-    const records = /<\/checksum>(.*)<\/toc>/su
-      .exec(inflateSync(compressedToc).toString("utf8"))?.[1]
-      ?.replace("<offset>20</offset>", `<offset>${String(size)}</offset>`);
-    if (records === undefined) throw new Error("fixture TOC has no records");
-    const toc = Buffer.from(
-      `<?xml version="1.0" encoding="UTF-8"?><xar><toc><checksum style="${style}"><offset>0</offset><size>${String(size)}</size></checksum>${records}</toc></xar>`,
-      "utf8",
-    );
-    const deflated = deflateSync(toc);
-    const digest = createHash(style).update(deflated).digest();
-    const head = Buffer.alloc(28);
-    head.writeUInt32BE(0x78_61_72_21, 0);
-    head.writeUInt16BE(28, 4);
-    head.writeUInt16BE(1, 6);
-    head.writeBigUInt64BE(BigInt(deflated.length), 8);
-    head.writeBigUInt64BE(BigInt(toc.length), 16);
-    head.writeUInt32BE(algorithmId, 24);
-    const stored = Buffer.alloc(size);
-    digest.copy(stored);
-    return {
-      bytes: Buffer.concat([
-        head,
-        deflated,
-        stored,
-        intact.subarray(heapOffset + 20),
-      ]),
-      storedAt: 28 + deflated.length,
-      digest: digest.toString("hex"),
-    };
+  const compressedToc = deflateSync(toc);
+  const stored = Buffer.alloc(size);
+  if (options.checksum !== undefined)
+    createHash(options.checksum.digest)
+      .update(compressedToc)
+      .digest()
+      .copy(stored);
+  const header = Buffer.alloc(28);
+  header.writeUInt32BE(0x78_61_72_21, 0);
+  header.writeUInt16BE(28, 4);
+  header.writeUInt16BE(1, 6);
+  header.writeBigUInt64BE(BigInt(compressedToc.length), 8);
+  header.writeBigUInt64BE(BigInt(toc.length), 16);
+  header.writeUInt32BE(options.algorithmId, 24);
+  const heapOffset = 28 + compressedToc.length;
+  const heap = afterData
+    ? Buffer.concat([data, stored])
+    : Buffer.concat([stored, data]);
+  return {
+    bytes: Buffer.concat([header, compressedToc, heap]),
+    storedAt: heapOffset + checksumOffset,
+    hash: (algorithm: string) =>
+      createHash(algorithm).update(compressedToc).digest("hex"),
   };
-  const sha256 = withStyle("sha256", 3, 32);
-  const sha256Damaged = Buffer.from(sha256.bytes);
-  sha256Damaged[sha256.storedAt] = sha256Damaged[sha256.storedAt]! ^ 0xff;
-  const shortSha1 = withStyle("sha1", 1, 16);
-  const cases: readonly (readonly [string, Buffer, string | undefined])[] = [
-    ["intact", intact, undefined],
+};
+
+const damageStoredChecksum = (
+  built: ReturnType<typeof buildChecksummedXar>,
+  size: number,
+) => {
+  const bytes = Buffer.from(built.bytes);
+  bytes[built.storedAt] = bytes[built.storedAt]! ^ 0xff;
+  return {
+    bytes,
+    storedHex: bytes.toString("hex", built.storedAt, built.storedAt + size),
+  };
+};
+
+it("compares the stored XAR TOC checksum with the compressed TOC", async () => {
+  const sha1 = buildChecksummedXar({
+    algorithmId: 1,
+    checksum: { style: "sha1", digest: "sha1" },
+  });
+  const sha1Damaged = damageStoredChecksum(sha1, 20);
+  const md5 = buildChecksummedXar({
+    algorithmId: 2,
+    checksum: { style: "md5", digest: "md5", afterData: true },
+  });
+  const md5Damaged = damageStoredChecksum(md5, 16);
+  const sha256 = buildChecksummedXar({
+    algorithmId: 3,
+    checksum: { style: "sha256", digest: "sha256" },
+  });
+  const sha256Damaged = damageStoredChecksum(sha256, 32);
+  const sha512 = buildChecksummedXar({
+    algorithmId: 4,
+    checksum: { style: null, digest: "sha512" },
+  });
+  const sha224ByStyle = buildChecksummedXar({
+    algorithmId: 7,
+    checksum: { style: "sha224", digest: "sha224" },
+  });
+  const sha224Damaged = damageStoredChecksum(sha224ByStyle, 28);
+  const unknownId = buildChecksummedXar({
+    algorithmId: 7,
+    checksum: { style: null, digest: "sha1" },
+  });
+  const unknownStyle = buildChecksummedXar({
+    algorithmId: 7,
+    checksum: { style: "bogus", digest: "sha1" },
+  });
+  const styleMismatch = buildChecksummedXar({
+    algorithmId: 3,
+    checksum: { style: "sha512", digest: "sha512" },
+  });
+  const noneDeclared = buildChecksummedXar({
+    algorithmId: 0,
+    checksum: { style: "sha1", digest: "sha1" },
+  });
+  const noneBare = buildChecksummedXar({ algorithmId: 0, checksum: undefined });
+  const sha1Bare = buildChecksummedXar({ algorithmId: 1, checksum: undefined });
+  const shortSha1 = buildChecksummedXar({
+    algorithmId: 1,
+    checksum: { style: "sha1", digest: "sha1", size: 16 },
+  });
+  const pastHeap = buildChecksummedXar({
+    algorithmId: 1,
+    checksum: { style: "sha1", digest: "sha1", afterData: true },
+  });
+  const pastHeapBytes = pastHeap.bytes.subarray(0, pastHeap.bytes.length - 1);
+  const cases: readonly (readonly [
+    string,
+    Buffer,
+    string | undefined,
+    string?,
+  ])[] = [
+    ["sha1", sha1.bytes, undefined],
     [
-      "zeroed",
-      zeroed,
-      `XAR TOC sha1 checksum at file offset ${String(heapOffset)} is ${"00".repeat(20)}, but the compressed TOC hashes to ${computed}; the names, sizes and heap ranges read from the TOC are not verified.`,
+      "damaged sha1",
+      sha1Damaged.bytes,
+      `XAR TOC sha1 checksum at file offset ${String(sha1.storedAt)} is ${sha1Damaged.storedHex}, but the compressed TOC hashes to ${sha1.hash("sha1")}; ${NOT_VERIFIED_LIMITATION_TAIL}`,
     ],
-    ["no checksum algorithm", unchecked, undefined],
-    ["sha256 by TOC style", sha256.bytes, undefined],
+    ["md5 after the data", md5.bytes, undefined],
+    [
+      "damaged md5",
+      md5Damaged.bytes,
+      `XAR TOC md5 checksum at file offset ${String(md5.storedAt)} is ${md5Damaged.storedHex}, but the compressed TOC hashes to ${md5.hash("md5")}; ${NOT_VERIFIED_LIMITATION_TAIL}`,
+    ],
+    ["sha256", sha256.bytes, undefined],
     [
       "damaged sha256",
-      sha256Damaged,
-      `XAR TOC sha256 checksum at file offset ${String(sha256.storedAt)} is ${sha256Damaged.toString("hex", sha256.storedAt, sha256.storedAt + 32)}, but the compressed TOC hashes to ${sha256.digest}; the names, sizes and heap ranges read from the TOC are not verified.`,
+      sha256Damaged.bytes,
+      `XAR TOC sha256 checksum at file offset ${String(sha256.storedAt)} is ${sha256Damaged.storedHex}, but the compressed TOC hashes to ${sha256.hash("sha256")}; ${NOT_VERIFIED_LIMITATION_TAIL}`,
+    ],
+    ["sha512 without a style", sha512.bytes, undefined],
+    ["sha224 by TOC style", sha224ByStyle.bytes, undefined],
+    [
+      "damaged sha224 by TOC style",
+      sha224Damaged.bytes,
+      `XAR TOC sha224 checksum at file offset ${String(sha224ByStyle.storedAt)} is ${sha224Damaged.storedHex}, but the compressed TOC hashes to ${sha224ByStyle.hash("sha224")}; ${NOT_VERIFIED_LIMITATION_TAIL}`,
+    ],
+    [
+      "unknown algorithm without a style",
+      unknownId.bytes,
+      "XAR header names TOC checksum algorithm 7 and the TOC checksum style is absent, which REA does not compute, so the compressed TOC was not verified.",
+    ],
+    [
+      "unknown algorithm and style",
+      unknownStyle.bytes,
+      "XAR header names TOC checksum algorithm 7 and the TOC checksum style is bogus, which REA does not compute, so the compressed TOC was not verified.",
+    ],
+    [
+      "style disagrees with the header",
+      styleMismatch.bytes,
+      "XAR header names a sha256 TOC checksum, but the TOC checksum style is sha512, so the compressed TOC was not verified.",
+    ],
+    [
+      "no algorithm but a declared checksum",
+      noneDeclared.bytes,
+      `XAR header names no TOC checksum algorithm, but the TOC declares a checksum at file offset ${String(noneDeclared.storedAt)}, so the compressed TOC was not verified.`,
+    ],
+    ["no algorithm and no checksum", noneBare.bytes, undefined],
+    [
+      "no checksum location",
+      sha1Bare.bytes,
+      "XAR header names a sha1 TOC checksum, but the TOC declares no readable checksum location, so the compressed TOC was not verified.",
     ],
     [
       "short sha1 extent",
       shortSha1.bytes,
       `XAR TOC checksum at file offset ${String(shortSha1.storedAt)} declares 16 byte(s), but a sha1 digest is 20 bytes, so the compressed TOC was not verified.`,
     ],
+    [
+      "checksum past the heap",
+      pastHeapBytes,
+      `XAR TOC checksum at file offset ${String(pastHeap.storedAt)} extends past the 25-byte heap, so the compressed TOC was not verified.`,
+      `19 byte(s) in 1 range(s) of the XAR heap, the first at file offset ${String(pastHeap.storedAt)}, lie outside the TOC checksum, signatures, extended attributes and every stored file and were not exposed as entries.`,
+    ],
   ];
-  for (const [label, bytes, limitation] of cases) {
+  for (const [label, bytes, limitation, heapGap] of cases) {
     const result = await entriesOf(bytes, `${label.replaceAll(" ", "-")}.pkg`);
     try {
       expect(
@@ -3275,46 +3390,16 @@ it("compares the stored XAR TOC checksum with the compressed TOC", async () => {
           ? { status: "complete", limitations: [ABSENT_STAPLE_LIMITATION] }
           : {
               status: "unknown",
-              limitations: [limitation, ABSENT_STAPLE_LIMITATION],
+              limitations: [
+                limitation,
+                ABSENT_STAPLE_LIMITATION,
+                ...(heapGap === undefined ? [] : [heapGap]),
+              ],
             },
       ]);
     } finally {
       await result.reader.close();
     }
-  }
-  const recordsOnly = /<\/checksum>(.*)<\/toc>/su
-    .exec(inflateSync(compressedToc).toString("utf8"))?.[1]
-    ?.replace("<offset>20</offset>", "<offset>0</offset>");
-  if (recordsOnly === undefined) throw new Error("fixture TOC has no records");
-  const bareToc = Buffer.from(
-    `<?xml version="1.0" encoding="UTF-8"?><xar><toc>${recordsOnly}</toc></xar>`,
-    "utf8",
-  );
-  const bareDeflated = deflateSync(bareToc);
-  const bareHead = Buffer.alloc(28);
-  bareHead.writeUInt32BE(0x78_61_72_21, 0);
-  bareHead.writeUInt16BE(28, 4);
-  bareHead.writeUInt16BE(1, 6);
-  bareHead.writeBigUInt64BE(BigInt(bareDeflated.length), 8);
-  bareHead.writeBigUInt64BE(BigInt(bareToc.length), 16);
-  bareHead.writeUInt32BE(1, 24);
-  const missing = await entriesOf(
-    Buffer.concat([bareHead, bareDeflated, intact.subarray(heapOffset + 20)]),
-    "no-checksum-location.pkg",
-  );
-  try {
-    expect(missing.entries.map((entry) => entry.path)).toEqual(["a.txt"]);
-    expect(missing.coverage).toEqual([
-      {
-        status: "unknown",
-        limitations: [
-          "XAR header names a sha1 TOC checksum, but the TOC declares no readable checksum location, so the compressed TOC was not verified.",
-          ABSENT_STAPLE_LIMITATION,
-        ],
-      },
-    ]);
-  } finally {
-    await missing.reader.close();
   }
 });
 

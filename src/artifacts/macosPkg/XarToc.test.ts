@@ -176,6 +176,28 @@ it("refuses TOC nested paths past the expanded path-byte allowance before joinin
   });
 });
 
+it("reports the TOC checksum location with its normalized style", () => {
+  const location = (checksum: string) => {
+    const parsed = parseXarTocXml(toc(checksum));
+    if (!parsed.ok) throw parsed.error;
+    return parsed.value.tocChecksum;
+  };
+  expect(
+    location(
+      '<checksum style=" SHA256 "><offset>3</offset><size>32</size></checksum>',
+    ),
+  ).toEqual({ offset: 3, size: 32, style: "sha256" });
+  expect(
+    location("<checksum><offset>0</offset><size>20</size></checksum>"),
+  ).toEqual({ offset: 0, size: 20, style: null });
+  expect(
+    location(
+      '<checksum style="sha1"><offset>x</offset><size>20</size></checksum>',
+    ),
+  ).toBeNull();
+  expect(location("")).toBeNull();
+});
+
 it("keeps valid TOC files and signatures alongside named refusals for damaged records", () => {
   const parsed = parseXarTocXml(
     toc(

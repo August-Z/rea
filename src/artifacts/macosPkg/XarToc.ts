@@ -388,13 +388,14 @@ const parseXarTocDocument = (
     parseSignature(xSignature, "x-signature"),
   ].filter((record): record is XarTocSignature => record !== null);
   const checksum = childElement(toc, "checksum");
-  for (const element of [checksum, signature, xSignature]) {
+  const checksumRange =
+    checksum === undefined ? undefined : heapRange(checksum, "size");
+  if (checksumRange !== undefined) state.metadataRanges.push(checksumRange);
+  for (const element of [signature, xSignature]) {
     const range =
       element === undefined ? undefined : heapRange(element, "size");
     if (range !== undefined) state.metadataRanges.push(range);
   }
-  const checksumRange =
-    checksum === undefined ? undefined : heapRange(checksum, "size");
   const checksumStyle =
     checksum?.getAttribute("style")?.trim().toLowerCase() ?? "";
   return ok({
