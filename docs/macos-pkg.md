@@ -97,9 +97,14 @@ through `node:crypto` `X509Certificate`. Verification is always
 Coverage is complete only when the header and TOC extents are accounted for
 and the heap ranges that the TOC declares account for every heap byte: each
 file's data, each extended attribute's data, the TOC checksum, and the
-signature and x-signature blobs. Nonzero header bytes past the 28-byte header,
-bytes inside the declared compressed TOC extent after the TOC zlib stream, a
-`toc_length_uncompressed` that disagrees with the inflated TOC, and heap bytes
+signature and x-signature blobs. The header's checksum algorithm (1 for
+SHA-1, 2 for MD5, otherwise the `<checksum>` element's `style`) selects the
+digest, and algorithm 0 skips the comparison. Nonzero header bytes past the
+28-byte header, bytes inside the declared compressed TOC extent after the TOC
+zlib stream, a `toc_length_uncompressed` that disagrees with the inflated TOC,
+a stored TOC checksum that does not match the digest of the declared compressed TOC extent
+(or that cannot be compared because the TOC names no readable location, a
+size other than the digest length, or a range past the heap), and heap bytes
 after the last range or in a gap between ranges leave coverage `unknown`, and
 a limitation names the relevant sizes and, for unaccounted bytes, their first
 file offset. The one exception is a notarization ticket

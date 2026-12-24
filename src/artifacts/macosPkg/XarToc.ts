@@ -69,9 +69,14 @@ export interface XarHeapRange {
   readonly size: number;
 }
 
+export interface XarTocChecksumLocation extends XarHeapRange {
+  readonly style: string | null;
+}
+
 export interface XarToc {
   readonly files: readonly XarTocFile[];
   readonly signatures: readonly XarTocSignature[];
+  readonly tocChecksum: XarTocChecksumLocation | null;
   readonly metadataRanges: readonly XarHeapRange[];
   readonly refusals: readonly XarTocRefusal[];
 }
@@ -382,18 +387,26 @@ const parseXarTocDocument = (
     parseSignature(signature, "signature"),
     parseSignature(xSignature, "x-signature"),
   ].filter((record): record is XarTocSignature => record !== null);
-  for (const element of [
-    childElement(toc, "checksum"),
-    signature,
-    xSignature,
-  ]) {
+  const checksum = childElement(toc, "checksum");
+  for (const element of [checksum, signature, xSignature]) {
     const range =
       element === undefined ? undefined : heapRange(element, "size");
     if (range !== undefined) state.metadataRanges.push(range);
   }
+  const checksumRange =
+    checksum === undefined ? undefined : heapRange(checksum, "size");
+  const checksumStyle =
+    checksum?.getAttribute("style")?.trim().toLowerCase() ?? "";
   return ok({
     files: state.files,
     signatures,
+    tocChecksum:
+      checksumRange === undefined
+        ? null
+        : {
+            ...checksumRange,
+            style: checksumStyle === "" ? null : checksumStyle,
+          },
     metadataRanges: state.metadataRanges,
     refusals: state.refusals,
   });

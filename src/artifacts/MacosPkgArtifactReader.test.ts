@@ -3187,6 +3187,137 @@ it("reads package metadata recorded before stapled tickets or ticket digests wer
   }
 });
 
+it("compares the stored XAR TOC checksum with the compressed TOC", async () => {
+  const files = [{ path: "a.txt", bytes: Buffer.from("hello\n") }];
+  const intact = buildXar({ files });
+  const header = parseXarHeader(intact);
+  if (!header.ok) throw header.error;
+  const { headerSize, tocCompressedLength, heapOffset } = header.value;
+  const compressedToc = intact.subarray(
+    headerSize,
+    headerSize + tocCompressedLength,
+  );
+  const computed = createHash("sha1").update(compressedToc).digest("hex");
+  const zeroed = Buffer.from(intact);
+  zeroed.fill(0, heapOffset, heapOffset + 20);
+  const unchecked = buildXar({ files, checksumAlgorithmId: 0 });
+  const uncheckedHeader = parseXarHeader(unchecked);
+  if (!uncheckedHeader.ok) throw uncheckedHeader.error;
+  unchecked.fill(
+    0,
+    uncheckedHeader.value.heapOffset,
+    uncheckedHeader.value.heapOffset + 20,
+  );
+  const withStyle = (style: string, algorithmId: number, size: number) => {
+    const records = /<\/checksum>(.*)<\/toc>/su
+      .exec(inflateSync(compressedToc).toString("utf8"))?.[1]
+      ?.replace("<offset>20</offset>", `<offset>${String(size)}</offset>`);
+    if (records === undefined) throw new Error("fixture TOC has no records");
+    const toc = Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?><xar><toc><checksum style="${style}"><offset>0</offset><size>${String(size)}</size></checksum>${records}</toc></xar>`,
+      "utf8",
+    );
+    const deflated = deflateSync(toc);
+    const digest = createHash(style).update(deflated).digest();
+    const head = Buffer.alloc(28);
+    head.writeUInt32BE(0x78_61_72_21, 0);
+    head.writeUInt16BE(28, 4);
+    head.writeUInt16BE(1, 6);
+    head.writeBigUInt64BE(BigInt(deflated.length), 8);
+    head.writeBigUInt64BE(BigInt(toc.length), 16);
+    head.writeUInt32BE(algorithmId, 24);
+    const stored = Buffer.alloc(size);
+    digest.copy(stored);
+    return {
+      bytes: Buffer.concat([
+        head,
+        deflated,
+        stored,
+        intact.subarray(heapOffset + 20),
+      ]),
+      storedAt: 28 + deflated.length,
+      digest: digest.toString("hex"),
+    };
+  };
+  const sha256 = withStyle("sha256", 3, 32);
+  const sha256Damaged = Buffer.from(sha256.bytes);
+  sha256Damaged[sha256.storedAt] = sha256Damaged[sha256.storedAt]! ^ 0xff;
+  const shortSha1 = withStyle("sha1", 1, 16);
+  const cases: readonly (readonly [string, Buffer, string | undefined])[] = [
+    ["intact", intact, undefined],
+    [
+      "zeroed",
+      zeroed,
+      `XAR TOC sha1 checksum at file offset ${String(heapOffset)} is ${"00".repeat(20)}, but the compressed TOC hashes to ${computed}; the names, sizes and heap ranges read from the TOC are not verified.`,
+    ],
+    ["no checksum algorithm", unchecked, undefined],
+    ["sha256 by TOC style", sha256.bytes, undefined],
+    [
+      "damaged sha256",
+      sha256Damaged,
+      `XAR TOC sha256 checksum at file offset ${String(sha256.storedAt)} is ${sha256Damaged.toString("hex", sha256.storedAt, sha256.storedAt + 32)}, but the compressed TOC hashes to ${sha256.digest}; the names, sizes and heap ranges read from the TOC are not verified.`,
+    ],
+    [
+      "short sha1 extent",
+      shortSha1.bytes,
+      `XAR TOC checksum at file offset ${String(shortSha1.storedAt)} declares 16 byte(s), but a sha1 digest is 20 bytes, so the compressed TOC was not verified.`,
+    ],
+  ];
+  for (const [label, bytes, limitation] of cases) {
+    const result = await entriesOf(bytes, `${label.replaceAll(" ", "-")}.pkg`);
+    try {
+      expect(
+        result.entries.map((entry) => entry.path),
+        label,
+      ).toEqual(["a.txt"]);
+      expect(result.coverage, label).toEqual([
+        limitation === undefined
+          ? { status: "complete", limitations: [ABSENT_STAPLE_LIMITATION] }
+          : {
+              status: "unknown",
+              limitations: [limitation, ABSENT_STAPLE_LIMITATION],
+            },
+      ]);
+    } finally {
+      await result.reader.close();
+    }
+  }
+  const recordsOnly = /<\/checksum>(.*)<\/toc>/su
+    .exec(inflateSync(compressedToc).toString("utf8"))?.[1]
+    ?.replace("<offset>20</offset>", "<offset>0</offset>");
+  if (recordsOnly === undefined) throw new Error("fixture TOC has no records");
+  const bareToc = Buffer.from(
+    `<?xml version="1.0" encoding="UTF-8"?><xar><toc>${recordsOnly}</toc></xar>`,
+    "utf8",
+  );
+  const bareDeflated = deflateSync(bareToc);
+  const bareHead = Buffer.alloc(28);
+  bareHead.writeUInt32BE(0x78_61_72_21, 0);
+  bareHead.writeUInt16BE(28, 4);
+  bareHead.writeUInt16BE(1, 6);
+  bareHead.writeBigUInt64BE(BigInt(bareDeflated.length), 8);
+  bareHead.writeBigUInt64BE(BigInt(bareToc.length), 16);
+  bareHead.writeUInt32BE(1, 24);
+  const missing = await entriesOf(
+    Buffer.concat([bareHead, bareDeflated, intact.subarray(heapOffset + 20)]),
+    "no-checksum-location.pkg",
+  );
+  try {
+    expect(missing.entries.map((entry) => entry.path)).toEqual(["a.txt"]);
+    expect(missing.coverage).toEqual([
+      {
+        status: "unknown",
+        limitations: [
+          "XAR header names a sha1 TOC checksum, but the TOC declares no readable checksum location, so the compressed TOC was not verified.",
+          ABSENT_STAPLE_LIMITATION,
+        ],
+      },
+    ]);
+  } finally {
+    await missing.reader.close();
+  }
+});
+
 it("accounts for the XAR header and TOC extents before the heap", async () => {
   const plain = buildXar({
     files: [{ path: "hello.txt", bytes: Buffer.from("hello\n") }],
@@ -3201,6 +3332,12 @@ it("accounts for the XAR header and TOC extents before the heap", async () => {
     plain.subarray(headerSize + tocCompressedLength),
   ]);
   tocTrailing.writeBigUInt64BE(BigInt(tocCompressedLength + 64), 8);
+  createHash("sha1")
+    .update(
+      tocTrailing.subarray(headerSize, headerSize + tocCompressedLength + 64),
+    )
+    .digest()
+    .copy(tocTrailing, headerSize + tocCompressedLength + 64);
   const uncompressedMismatch = Buffer.from(plain);
   uncompressedMismatch.writeBigUInt64BE(
     BigInt(tocUncompressedLength + 999),

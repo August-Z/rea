@@ -77,6 +77,7 @@ import {
 } from "./macosPkg/InstallerXml.js";
 import { parseXarHeader } from "./macosPkg/XarHeader.js";
 import { xarHeapCoverage } from "./macosPkg/XarHeapCoverage.js";
+import { xarTocChecksumLimitation } from "./macosPkg/XarTocChecksum.js";
 import {
   heapRangeRefusal,
   parseXarTocXml,
@@ -590,6 +591,17 @@ export class MacosPkgArtifactReader implements ArtifactReader {
       metadata.refusals.push(refusalFromParse(toc.error, null));
       return finishUnknown(toc.error.message);
     }
+    const checksumLimitation = await xarTocChecksumLimitation({
+      handle,
+      fileSize: initial.size,
+      heapOffset: header.heapOffset,
+      headerAlgorithmId: header.checksumAlgorithmId,
+      compressedToc,
+      location: toc.value.tocChecksum,
+      signal,
+    });
+    if (checksumLimitation !== undefined)
+      extentLimitations.push(checksumLimitation);
     const heapLength = metadata.xar.heap_length ?? 0;
     const signatures = toc.value.signatures;
     const chosen =

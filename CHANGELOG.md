@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Compare the stored XAR table of contents checksum with the compressed TOC in macOS `.pkg` inventory, and report unknown coverage with the stored and computed digests when they differ or cannot be compared. [#24069](https://github.com/morluto/rea/issues/24069).
+
 - Start JavaScript analysis workers faster by keeping archive readers and runtime version checks out of the source analysis process.
 
 - Report measured `available_bytes` and `required_bytes` for truncated WebAssembly sections and section-size integers in `inspect-rust-binary` / `inspect_rust_binary`, and for short custom-section-name reads from direct `ByteSource` callers.
