@@ -403,6 +403,19 @@ const unexaminedTail = (
     : undefined;
 };
 
+const nonzeroBytes = async (
+  read: ReadRange,
+  start: number,
+  end: number,
+  description: string,
+): Promise<string | undefined> => {
+  const bytes = await read(start, end - start);
+  const first = bytes.findIndex((byte) => byte !== 0);
+  if (first < 0) return undefined;
+  const count = bytes.reduce((total, byte) => total + (byte === 0 ? 0 : 1), 0);
+  return `${String(count)} nonzero byte(s) lie in the ${description} at offsets ${String(start)}-${String(end - 1)}, which Android writes as zeros, the first at offset ${String(start + first)}, and were not examined.`;
+};
+
 const unexaminedDeviceTail = (
   fileSize: number,
   deviceSizes: readonly bigint[],
@@ -573,6 +586,28 @@ export const readAndroidSuperImage = async (
       limitations.push(
         "Some Android super linear extents extend beyond the captured image.",
       );
+    const zeroRegions = [
+      ...(template
+        ? []
+        : [
+            await nonzeroBytes(
+              read,
+              0,
+              PRIMARY_GEOMETRY,
+              "Android super reserved area",
+            ),
+          ]),
+      await nonzeroBytes(
+        read,
+        geometry.offset + GEOMETRY_SIZE,
+        geometry.offset + GEOMETRY_BLOCK,
+        "Android super geometry block padding",
+      ),
+    ].filter((limitation) => limitation !== undefined);
+    if (zeroRegions.length > 0) {
+      coverage = "unknown";
+      limitations.push(...zeroRegions);
+    }
     const deviceTail =
       templateEnd === undefined
         ? unexaminedDeviceTail(fileSize, superDeviceSizes)

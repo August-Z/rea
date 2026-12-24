@@ -671,7 +671,11 @@ metadata copy.
 A raw image that is longer than the first block device its metadata declares
 leaves inventory coverage unknown. A limitation names the extra byte count and
 the offset where they start. REA does not examine those bytes, and the
-partitions stay listed.
+partitions stay listed. Android writes zeros to the 4,096-byte reserved area
+at the start of a raw image and to the rest of the selected geometry block
+after its 52-byte structure. Nonzero bytes in either region also leave
+coverage unknown, and a limitation names their count, the region's offsets and
+the first nonzero offset.
 
 The per-call `artifact_limits.android_super_image` policy defaults to four
 slots, 2 MiB of declared metadata reservation, and 8,192 table records

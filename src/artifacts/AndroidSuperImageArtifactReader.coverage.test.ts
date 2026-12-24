@@ -19,7 +19,7 @@ const partitionRows = (graph: Awaited<ReturnType<typeof inventory>>) =>
       format_metadata,
     }));
 
-describe("Android super bytes past the declared block device", () => {
+describe("Android super bytes outside the parsed structures", () => {
   it.each([
     ["raw", 65536],
     ["split", 40960],
@@ -63,4 +63,50 @@ describe("Android super bytes past the declared block device", () => {
       ]);
     }
   });
+
+  it.each([
+    {
+      layout: "template",
+      at: [52 + 7, 4000],
+      prepare: () => undefined,
+      expected: [
+        "2 nonzero byte(s) lie in the Android super geometry block padding at offsets 52-4095, which Android writes as zeros, the first at offset 59, and were not examined.",
+      ],
+    },
+    {
+      layout: "raw",
+      at: [0, 4095, 4096 + 52],
+      prepare: () => undefined,
+      expected: [
+        "1 nonzero byte(s) lie in the Android super geometry block padding at offsets 4148-8191, which Android writes as zeros, the first at offset 4148, and were not examined.",
+        "2 nonzero byte(s) lie in the Android super reserved area at offsets 0-4095, which Android writes as zeros, the first at offset 0, and were not examined.",
+      ],
+    },
+    {
+      layout: "raw",
+      at: [8192 + 100],
+      prepare: (bytes: Buffer) => bytes.fill(0, 4096, 4100),
+      expected: [
+        "1 nonzero byte(s) lie in the Android super geometry block padding at offsets 8244-12287, which Android writes as zeros, the first at offset 8292, and were not examined.",
+        "Used backup Android super geometry after Invalid Android super geometry magic or structure size.",
+      ],
+    },
+  ] as const)(
+    "reports nonzero $layout bytes that Android writes as zeros at $at",
+    async ({ layout, at, prepare, expected }) => {
+      const original = androidSuperFixture(layout);
+      prepare(original);
+      const control = await inventory(original);
+      expect(control.coverage.status).toBe("complete");
+      const bytes = Buffer.from(original);
+      for (const offset of at) bytes[offset] = 0x5a;
+      const graph = await inventory(bytes);
+      expect(partitionRows(graph)).toEqual(partitionRows(control));
+      expect(graph.coverage.status).toBe("unknown");
+      expect(graph.limitations).toEqual([
+        ANDROID_SUPER_INVENTORY_SCOPE,
+        ...expected,
+      ]);
+    },
+  );
 });

@@ -686,13 +686,19 @@ describe("Android super image metadata", () => {
     });
   });
 
-  it("keeps a geometry-block byte outside the checksummed struct", async () => {
+  it("keeps a geometry-block byte outside the checksummed struct and reports it", async () => {
     const bytes = androidSuperFixture("raw");
     const padding = 4096 + 52;
     bytes[padding] = bytes[padding]! ^ 1;
     expect(await read(bytes)).toMatchObject({
       ok: true,
-      value: { metadata: { geometry_offset: 4096 } },
+      value: {
+        metadata: { geometry_offset: 4096 },
+        coverage: "unknown",
+        limitations: [
+          "1 nonzero byte(s) lie in the Android super geometry block padding at offsets 4148-8191, which Android writes as zeros, the first at offset 4148, and were not examined.",
+        ],
+      },
     });
   });
 
